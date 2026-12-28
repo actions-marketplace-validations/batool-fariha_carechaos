@@ -153,6 +153,42 @@ export const SCENARIOS: Scenario[] = [
       ...COMMON,
     ],
   },
+  {
+    id: "clock-skew",
+    name: "Device clock skew",
+    description: "30% of readings carry a timestamp 30s ahead of when they were taken.",
+    hypothesis: "If a device clock runs ahead, the pipeline notices readings stamped in the future, keeps them (the values still matter), replaces the timestamp with the arrival time and flags it, so no future-dated alert reaches clinicians unflagged.",
+    initialConditions: "Baseline traffic. Clock skew into the Ingestion API at 30% intensity with a 30s skew, from t=20s to t=140s. Tolerance for a device clock ahead of arrival time: 5s.",
+    expectedBehavior: "Skewed readings are detected on arrival and corrected, nothing is dropped, and every expected alert is still delivered.",
+    relevantMetrics: ["Delivery rate", "Stale flagged", "Event-to-delivery latency"],
+    faults: [makeFault({ type: "clock_skew", target: "ingestion", startSec: 20, durationSec: 120, intensity: 0.3, delaySec: 30 })],
+    overrides: {},
+    assertions: [
+      a("skewed", "clock_skew_observed", "The fault shifts reading timestamps ahead of the true time"),
+      a("flagged", "future_data_flagged", "No future-dated reading reaches clinicians without being flagged and corrected"),
+      a("all-processed", "all_processed", "All readings are processed"),
+      a("all-delivered", "all_alerts_delivered", "All expected alerts are delivered"),
+      ...COMMON,
+    ],
+  },
+  {
+    id: "network-partition",
+    name: "Network partition",
+    description: "The link into the Readings Processor is cut for 60s. Every service still reports healthy.",
+    hypothesis: "If the link into a service is cut while the service keeps running, the pipeline notices that deliveries keep failing although the target reports healthy, holds the events instead of dropping them, and completes them after the link heals.",
+    initialConditions: "Baseline traffic. Network partition on the link into the Readings Processor from t=40s to t=100s. Both services stay healthy throughout; only the link between them is cut.",
+    expectedBehavior: "A suspected partition is reported, events are held or dead-lettered rather than silently dropped, and everything generated during the cut is processed after the link heals.",
+    relevantMetrics: ["Events held", "Dead-lettered events", "Processing success rate"],
+    faults: [makeFault({ type: "network_partition", target: "processor", startSec: 40, durationSec: 60 })],
+    overrides: {},
+    assertions: [
+      a("detected", "partition_detected", "The cut link is reported as a suspected partition although both services report healthy"),
+      a("held", "held_during_partition", "Events that cannot cross the cut link are held or dead-lettered, not dropped"),
+      a("healed", "processed_after_heal", "Events generated during the partition complete after it heals"),
+      a("all-processed", "all_processed", "All readings are processed"),
+      ...COMMON,
+    ],
+  },
 ];
 
 export const DEMO_SCENARIO_ID = "alert-service-outage";
@@ -202,6 +238,15 @@ const FAULT_ASSERTIONS: Record<FaultType, AssertionSpec[]> = {
     a("g-reorder", "reordering_observed", "Reordering is observed in processing order"),
     a("g-time", "event_time_preserved", "Event time is preserved and distinct from processing time"),
     a("g-overwrite", "no_stale_overwrite", "No newer measurement is overwritten by an older one"),
+  ],
+  network_partition: [
+    a("g-detected", "partition_detected", "The cut link is reported as a suspected partition although both services report healthy"),
+    a("g-held", "held_during_partition", "Events that cannot cross the cut link are held or dead-lettered, not dropped"),
+    a("g-heal", "processed_after_heal", "Events generated during the partition complete after it heals"),
+  ],
+  clock_skew: [
+    a("g-skewed", "clock_skew_observed", "The fault shifts reading timestamps ahead of the true time"),
+    a("g-flagged", "future_data_flagged", "No future-dated reading reaches clinicians without being flagged and corrected"),
   ],
 };
 
